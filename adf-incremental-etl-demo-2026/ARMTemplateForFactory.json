@@ -1,0 +1,1068 @@
+{
+	"$schema": "http://schema.management.azure.com/schemas/2015-01-01/deploymentTemplate.json#",
+	"contentVersion": "1.0.0.0",
+	"parameters": {
+		"factoryName": {
+			"type": "string",
+			"metadata": "Data Factory name",
+			"defaultValue": "adf-incremental-etl-demo-2026"
+		},
+		"LS_ADLS_Gen2_properties_typeProperties_url": {
+			"type": "string",
+			"defaultValue": "https://stcamicoadls2026.dfs.core.windows.net/"
+		},
+		"LS_AzureSQL_properties_typeProperties_server": {
+			"type": "string",
+			"defaultValue": "sql-etl-demo-2026.database.windows.net"
+		},
+		"LS_AzureSQL_properties_typeProperties_database": {
+			"type": "string",
+			"defaultValue": "sqldb_etl_source"
+		},
+		"LS_AzureTable_properties_typeProperties_serviceEndpoint": {
+			"type": "string",
+			"defaultValue": "https://stetldemo2026.table.core.windows.net/"
+		}
+	},
+	"variables": {
+		"factoryId": "[concat('Microsoft.DataFactory/factories/', parameters('factoryName'))]"
+	},
+	"resources": [
+		{
+			"name": "[concat(parameters('factoryName'), '/PL_Metadata_Driven_Incremental_ETL')]",
+			"type": "Microsoft.DataFactory/factories/pipelines",
+			"apiVersion": "2018-06-01",
+			"properties": {
+				"activities": [
+					{
+						"name": "LKP_GetActiveTables",
+						"type": "Lookup",
+						"dependsOn": [],
+						"policy": {
+							"timeout": "0.12:00:00",
+							"retry": 0,
+							"retryIntervalInSeconds": 30,
+							"secureOutput": false,
+							"secureInput": false
+						},
+						"userProperties": [],
+						"typeProperties": {
+							"source": {
+								"type": "AzureSqlSource",
+								"sqlReaderQuery": "SELECT\n    TableID,\n    SourceSchema,\n    SourceTable,\n    WatermarkColumn,\n    PrimaryKeyColumn,\n    TargetFolder,\n    LoadType,\n    LastWatermark\nFROM dbo.ETL_Metadata\nWHERE IsActive = 1\nORDER BY TableID;",
+								"queryTimeout": "02:00:00",
+								"partitionOption": "None"
+							},
+							"dataset": {
+								"referenceName": "DS_AzureSQL_Metadata",
+								"type": "DatasetReference",
+								"parameters": {}
+							},
+							"firstRowOnly": false
+						}
+					},
+					{
+						"name": "FE_ProcessTables",
+						"type": "ForEach",
+						"dependsOn": [
+							{
+								"activity": "LKP_GetActiveTables",
+								"dependencyConditions": [
+									"Succeeded"
+								]
+							}
+						],
+						"userProperties": [],
+						"typeProperties": {
+							"items": {
+								"value": "@activity('LKP_GetActiveTables').output.value",
+								"type": "Expression"
+							},
+							"isSequential": true,
+							"activities": [
+								{
+									"name": "LKP_GetNewWatermark",
+									"type": "Lookup",
+									"dependsOn": [],
+									"policy": {
+										"timeout": "0.12:00:00",
+										"retry": 0,
+										"retryIntervalInSeconds": 30,
+										"secureOutput": false,
+										"secureInput": false
+									},
+									"userProperties": [],
+									"typeProperties": {
+										"source": {
+											"type": "AzureSqlSource",
+											"sqlReaderQuery": {
+												"value": "@concat(\n    'SELECT MAX([',\n    item().WatermarkColumn,\n    ']) AS NewWatermark FROM [',\n    item().SourceSchema,\n    '].[',\n    item().SourceTable,\n    ']'\n)",
+												"type": "Expression"
+											},
+											"queryTimeout": "02:00:00",
+											"partitionOption": "None"
+										},
+										"dataset": {
+											"referenceName": "DS_AzureSQL_Source",
+											"type": "DatasetReference",
+											"parameters": {
+												"pSchemaName": {
+													"value": "@item().SourceSchema",
+													"type": "Expression"
+												},
+												"pTableName": {
+													"value": "@item().SourceTable",
+													"type": "Expression"
+												}
+											}
+										}
+									}
+								},
+								{
+									"name": "IF_HasIncrementalData",
+									"type": "IfCondition",
+									"dependsOn": [
+										{
+											"activity": "LKP_GetNewWatermark",
+											"dependencyConditions": [
+												"Succeeded"
+											]
+										}
+									],
+									"userProperties": [],
+									"typeProperties": {
+										"expression": {
+											"value": "@greater(\n    ticks(\n        coalesce(\n            activity('LKP_GetNewWatermark').output.firstRow.NewWatermark,\n            item().LastWatermark\n        )\n    ),\n    ticks(item().LastWatermark)\n)",
+											"type": "Expression"
+										},
+										"ifFalseActivities": [
+											{
+												"name": "CP_AuditSkipped",
+												"description": "Record skipped incremental loads when no new data is available",
+												"type": "Copy",
+												"dependsOn": [],
+												"policy": {
+													"timeout": "0.12:00:00",
+													"retry": 0,
+													"retryIntervalInSeconds": 30,
+													"secureOutput": false,
+													"secureInput": false
+												},
+												"userProperties": [],
+												"typeProperties": {
+													"source": {
+														"type": "AzureSqlSource",
+														"sqlReaderQuery": {
+															"value": "@concat('SELECT N''',item().SourceTable,''' AS PartitionKey, N''',pipeline().RunId,''' AS RowKey, N''',pipeline().Pipeline,''' AS PipelineName, N''',pipeline().RunId,''' AS RunID, N''',item().SourceSchema,''' AS SourceSchema, N''',item().SourceTable,''' AS SourceTable, N''',item().LoadType,''' AS LoadType, N''',item().LastWatermark,''' AS OldWatermark, N''',coalesce(activity('LKP_GetNewWatermark').output.firstRow.NewWatermark,''),''' AS NewWatermark, CAST(0 AS BIGINT) AS RowsRead, CAST(0 AS BIGINT) AS RowsCopied, N''',item().TargetFolder,''' AS TargetFolder, N''Skipped'' AS Status, N''',utcNow(),''' AS EndTime, N'''' AS ErrorMessage')\n",
+															"type": "Expression"
+														},
+														"queryTimeout": "02:00:00",
+														"partitionOption": "None"
+													},
+													"sink": {
+														"type": "AzureTableSink",
+														"azureTableInsertType": "replace",
+														"azureTablePartitionKeyName": "PartitionKey",
+														"azureTableRowKeyName": "RowKey",
+														"writeBatchSize": 10000
+													},
+													"enableStaging": false,
+													"translator": {
+														"type": "TabularTranslator",
+														"mappings": [
+															{
+																"source": {
+																	"name": "PartitionKey"
+																},
+																"sink": {
+																	"name": "PartitionKey"
+																}
+															},
+															{
+																"source": {
+																	"name": "RowKey"
+																},
+																"sink": {
+																	"name": "RowKey"
+																}
+															},
+															{
+																"source": {
+																	"name": "PipelineName"
+																},
+																"sink": {
+																	"name": "PipelineName"
+																}
+															},
+															{
+																"source": {
+																	"name": "RunID"
+																},
+																"sink": {
+																	"name": "RunID"
+																}
+															},
+															{
+																"source": {
+																	"name": "SourceSchema"
+																},
+																"sink": {
+																	"name": "SourceSchema"
+																}
+															},
+															{
+																"source": {
+																	"name": "SourceTable"
+																},
+																"sink": {
+																	"name": "SourceTable"
+																}
+															},
+															{
+																"source": {
+																	"name": "LoadType"
+																},
+																"sink": {
+																	"name": "LoadType"
+																}
+															},
+															{
+																"source": {
+																	"name": "OldWatermark"
+																},
+																"sink": {
+																	"name": "OldWatermark"
+																}
+															},
+															{
+																"source": {
+																	"name": "NewWatermark"
+																},
+																"sink": {
+																	"name": "NewWatermark"
+																}
+															},
+															{
+																"source": {
+																	"name": "RowsRead"
+																},
+																"sink": {
+																	"name": "RowsRead"
+																}
+															},
+															{
+																"source": {
+																	"name": "RowsCopied"
+																},
+																"sink": {
+																	"name": "RowsCopied"
+																}
+															},
+															{
+																"source": {
+																	"name": "TargetFolder"
+																},
+																"sink": {
+																	"name": "TargetFolder"
+																}
+															},
+															{
+																"source": {
+																	"name": "Status"
+																},
+																"sink": {
+																	"name": "Status"
+																}
+															},
+															{
+																"source": {
+																	"name": "EndTime"
+																},
+																"sink": {
+																	"name": "EndTime"
+																}
+															},
+															{
+																"source": {
+																	"name": "ErrorMessage"
+																},
+																"sink": {
+																	"name": "ErrorMessage"
+																}
+															}
+														],
+														"typeConversion": true,
+														"typeConversionSettings": {
+															"allowDataTruncation": false,
+															"treatBooleanAsNumber": false
+														}
+													}
+												},
+												"inputs": [
+													{
+														"referenceName": "DS_AzureSQL_Metadata",
+														"type": "DatasetReference",
+														"parameters": {}
+													}
+												],
+												"outputs": [
+													{
+														"referenceName": "DS_AzureTable_Audit",
+														"type": "DatasetReference",
+														"parameters": {}
+													}
+												]
+											}
+										],
+										"ifTrueActivities": [
+											{
+												"name": "CP_IncrementalData",
+												"description": "Copy incremental records from Azure SQL to ADLS Gen2",
+												"type": "Copy",
+												"dependsOn": [],
+												"policy": {
+													"timeout": "0.12:00:00",
+													"retry": 0,
+													"retryIntervalInSeconds": 30,
+													"secureOutput": false,
+													"secureInput": false
+												},
+												"userProperties": [],
+												"typeProperties": {
+													"source": {
+														"type": "AzureSqlSource",
+														"sqlReaderQuery": {
+															"value": "@concat('SELECT * FROM [',item().SourceSchema,'].[',item().SourceTable,'] WHERE [',item().WatermarkColumn,'] > ''',item().LastWatermark,''' AND [',item().WatermarkColumn,'] <= ''',activity('LKP_GetNewWatermark').output.firstRow.NewWatermark,'''')\n",
+															"type": "Expression"
+														},
+														"queryTimeout": "02:00:00",
+														"partitionOption": "None"
+													},
+													"sink": {
+														"type": "ParquetSink",
+														"storeSettings": {
+															"type": "AzureBlobFSWriteSettings"
+														},
+														"formatSettings": {
+															"type": "ParquetWriteSettings"
+														}
+													},
+													"enableStaging": false,
+													"translator": {
+														"type": "TabularTranslator",
+														"typeConversion": true,
+														"typeConversionSettings": {
+															"allowDataTruncation": true,
+															"treatBooleanAsNumber": false
+														}
+													}
+												},
+												"inputs": [
+													{
+														"referenceName": "DS_AzureSQL_Source",
+														"type": "DatasetReference",
+														"parameters": {
+															"pSchemaName": {
+																"value": "@item().SourceSchema",
+																"type": "Expression"
+															},
+															"pTableName": {
+																"value": "@item().SourceTable",
+																"type": "Expression"
+															}
+														}
+													}
+												],
+												"outputs": [
+													{
+														"referenceName": "DS_ADLS_Parquet_Sink",
+														"type": "DatasetReference",
+														"parameters": {
+															"pContainer": "bronze",
+															"pFolderName": {
+																"value": "@item().TargetFolder",
+																"type": "Expression"
+															},
+															"pFileName": {
+																"value": "@concat(\n    item().SourceTable,\n    '_',\n    formatDateTime(utcNow(),'yyyyMMdd_HHmmss'),\n    '_',\n    pipeline().RunId,\n    '.parquet'\n)",
+																"type": "Expression"
+															}
+														}
+													}
+												]
+											},
+											{
+												"name": "CP_AuditSuccess",
+												"description": "Write successful ETL execution details to Azure Table Storage",
+												"type": "Copy",
+												"dependsOn": [
+													{
+														"activity": "CP_IncrementalData",
+														"dependencyConditions": [
+															"Succeeded"
+														]
+													}
+												],
+												"policy": {
+													"timeout": "0.12:00:00",
+													"retry": 0,
+													"retryIntervalInSeconds": 30,
+													"secureOutput": false,
+													"secureInput": false
+												},
+												"userProperties": [],
+												"typeProperties": {
+													"source": {
+														"type": "AzureSqlSource",
+														"sqlReaderQuery": {
+															"value": "@concat('SELECT N''',item().SourceTable,''' AS PartitionKey, N''',pipeline().RunId,''' AS RowKey, N''',pipeline().Pipeline,''' AS PipelineName, N''',pipeline().RunId,''' AS RunID, N''',item().SourceSchema,''' AS SourceSchema, N''',item().SourceTable,''' AS SourceTable, N''',item().LoadType,''' AS LoadType, N''',item().LastWatermark,''' AS OldWatermark, N''',activity('LKP_GetNewWatermark').output.firstRow.NewWatermark,''' AS NewWatermark, CAST(',string(activity('CP_IncrementalData').output.rowsRead),' AS BIGINT) AS RowsRead, CAST(',string(activity('CP_IncrementalData').output.rowsCopied),' AS BIGINT) AS RowsCopied, N''',item().TargetFolder,''' AS TargetFolder, N''Success'' AS Status, N''',utcNow(),''' AS EndTime, N'''' AS ErrorMessage')\n",
+															"type": "Expression"
+														},
+														"queryTimeout": "02:00:00",
+														"partitionOption": "None"
+													},
+													"sink": {
+														"type": "AzureTableSink",
+														"azureTableInsertType": "replace",
+														"azureTablePartitionKeyName": "PartitionKey",
+														"azureTableRowKeyName": "RowKey",
+														"writeBatchSize": 10000
+													},
+													"enableStaging": false,
+													"translator": {
+														"type": "TabularTranslator",
+														"mappings": [
+															{
+																"source": {
+																	"name": "PartitionKey"
+																},
+																"sink": {
+																	"name": "PartitionKey"
+																}
+															},
+															{
+																"source": {
+																	"name": "RowKey"
+																},
+																"sink": {
+																	"name": "RowKey"
+																}
+															},
+															{
+																"source": {
+																	"name": "PipelineName"
+																},
+																"sink": {
+																	"name": "PipelineName"
+																}
+															},
+															{
+																"source": {
+																	"name": "RunID"
+																},
+																"sink": {
+																	"name": "RunID"
+																}
+															},
+															{
+																"source": {
+																	"name": "SourceSchema"
+																},
+																"sink": {
+																	"name": "SourceSchema"
+																}
+															},
+															{
+																"source": {
+																	"name": "SourceTable"
+																},
+																"sink": {
+																	"name": "SourceTable"
+																}
+															},
+															{
+																"source": {
+																	"name": "LoadType"
+																},
+																"sink": {
+																	"name": "LoadType"
+																}
+															},
+															{
+																"source": {
+																	"name": "OldWatermark"
+																},
+																"sink": {
+																	"name": "OldWatermark"
+																}
+															},
+															{
+																"source": {
+																	"name": "NewWatermark"
+																},
+																"sink": {
+																	"name": "NewWatermark"
+																}
+															},
+															{
+																"source": {
+																	"name": "RowsRead"
+																},
+																"sink": {
+																	"name": "RowsRead"
+																}
+															},
+															{
+																"source": {
+																	"name": "RowsCopied"
+																},
+																"sink": {
+																	"name": "RowsCopied"
+																}
+															},
+															{
+																"source": {
+																	"name": "TargetFolder"
+																},
+																"sink": {
+																	"name": "TargetFolder"
+																}
+															},
+															{
+																"source": {
+																	"name": "Status"
+																},
+																"sink": {
+																	"name": "Status"
+																}
+															},
+															{
+																"source": {
+																	"name": "EndTime"
+																},
+																"sink": {
+																	"name": "EndTime"
+																}
+															},
+															{
+																"source": {
+																	"name": "ErrorMessage"
+																},
+																"sink": {
+																	"name": "ErrorMessage"
+																}
+															}
+														],
+														"typeConversion": true,
+														"typeConversionSettings": {
+															"allowDataTruncation": false,
+															"treatBooleanAsNumber": false
+														}
+													}
+												},
+												"inputs": [
+													{
+														"referenceName": "DS_AzureSQL_Metadata",
+														"type": "DatasetReference",
+														"parameters": {}
+													}
+												],
+												"outputs": [
+													{
+														"referenceName": "DS_AzureTable_Audit",
+														"type": "DatasetReference",
+														"parameters": {}
+													}
+												]
+											},
+											{
+												"name": "CP_AuditFailure",
+												"description": "Capture failed incremental load details in Azure Table Storage",
+												"type": "Copy",
+												"dependsOn": [
+													{
+														"activity": "CP_IncrementalData",
+														"dependencyConditions": [
+															"Failed"
+														]
+													}
+												],
+												"policy": {
+													"timeout": "0.12:00:00",
+													"retry": 0,
+													"retryIntervalInSeconds": 30,
+													"secureOutput": false,
+													"secureInput": false
+												},
+												"userProperties": [],
+												"typeProperties": {
+													"source": {
+														"type": "AzureSqlSource",
+														"sqlReaderQuery": {
+															"value": "@concat('SELECT N''',item().SourceTable,''' AS PartitionKey, N''',pipeline().RunId,''' AS RowKey, N''',pipeline().Pipeline,''' AS PipelineName, N''',pipeline().RunId,''' AS RunID, N''',item().SourceSchema,''' AS SourceSchema, N''',item().SourceTable,''' AS SourceTable, N''',item().LoadType,''' AS LoadType, N''',item().LastWatermark,''' AS OldWatermark, N''',activity('LKP_GetNewWatermark').output.firstRow.NewWatermark,''' AS NewWatermark, CAST(-1 AS BIGINT) AS RowsRead, CAST(-1 AS BIGINT) AS RowsCopied, N''',item().TargetFolder,''' AS TargetFolder, N''Failed'' AS Status, N''',utcNow(),''' AS EndTime, N''',replace(activity('CP_IncrementalData').error.message,'''',''''''),''' AS ErrorMessage')\n",
+															"type": "Expression"
+														},
+														"queryTimeout": "02:00:00",
+														"partitionOption": "None"
+													},
+													"sink": {
+														"type": "AzureTableSink",
+														"azureTableInsertType": "replace",
+														"azureTablePartitionKeyName": "PartitionKey",
+														"azureTableRowKeyName": "RowKey",
+														"writeBatchSize": 10000
+													},
+													"enableStaging": false,
+													"translator": {
+														"type": "TabularTranslator",
+														"mappings": [
+															{
+																"source": {
+																	"name": "PartitionKey"
+																},
+																"sink": {
+																	"name": "PartitionKey"
+																}
+															},
+															{
+																"source": {
+																	"name": "RowKey"
+																},
+																"sink": {
+																	"name": "RowKey"
+																}
+															},
+															{
+																"source": {
+																	"name": "PipelineName"
+																},
+																"sink": {
+																	"name": "PipelineName"
+																}
+															},
+															{
+																"source": {
+																	"name": "RunID"
+																},
+																"sink": {
+																	"name": "RunID"
+																}
+															},
+															{
+																"source": {
+																	"name": "SourceSchema"
+																},
+																"sink": {
+																	"name": "SourceSchema"
+																}
+															},
+															{
+																"source": {
+																	"name": "SourceTable"
+																},
+																"sink": {
+																	"name": "SourceTable"
+																}
+															},
+															{
+																"source": {
+																	"name": "LoadType"
+																},
+																"sink": {
+																	"name": "LoadType"
+																}
+															},
+															{
+																"source": {
+																	"name": "OldWatermark"
+																},
+																"sink": {
+																	"name": "OldWatermark"
+																}
+															},
+															{
+																"source": {
+																	"name": "NewWatermark"
+																},
+																"sink": {
+																	"name": "NewWatermark"
+																}
+															},
+															{
+																"source": {
+																	"name": "RowsRead"
+																},
+																"sink": {
+																	"name": "RowsRead"
+																}
+															},
+															{
+																"source": {
+																	"name": "RowsCopied"
+																},
+																"sink": {
+																	"name": "RowsCopied"
+																}
+															},
+															{
+																"source": {
+																	"name": "TargetFolder"
+																},
+																"sink": {
+																	"name": "TargetFolder"
+																}
+															},
+															{
+																"source": {
+																	"name": "Status"
+																},
+																"sink": {
+																	"name": "Status"
+																}
+															},
+															{
+																"source": {
+																	"name": "EndTime"
+																},
+																"sink": {
+																	"name": "EndTime"
+																}
+															},
+															{
+																"source": {
+																	"name": "ErrorMessage"
+																},
+																"sink": {
+																	"name": "ErrorMessage"
+																}
+															}
+														],
+														"typeConversion": true,
+														"typeConversionSettings": {
+															"allowDataTruncation": false,
+															"treatBooleanAsNumber": false
+														}
+													}
+												},
+												"inputs": [
+													{
+														"referenceName": "DS_AzureSQL_Metadata",
+														"type": "DatasetReference",
+														"parameters": {}
+													}
+												],
+												"outputs": [
+													{
+														"referenceName": "DS_AzureTable_Audit",
+														"type": "DatasetReference",
+														"parameters": {}
+													}
+												]
+											},
+											{
+												"name": "FAIL_IncrementalLoad",
+												"type": "Fail",
+												"dependsOn": [
+													{
+														"activity": "CP_AuditFailure",
+														"dependencyConditions": [
+															"Completed"
+														]
+													}
+												],
+												"userProperties": [],
+												"typeProperties": {
+													"message": {
+														"value": "@concat('Incremental load failed for table ',item().SourceSchema,'.',item().SourceTable,'. Pipeline Run ID: ',pipeline().RunId,'. Error: ',activity('CP_IncrementalData').error.message)\n",
+														"type": "Expression"
+													},
+													"errorCode": "ETL_COPY_FAILED"
+												}
+											},
+											{
+												"name": "SP_UpdateWatermark",
+												"description": "Update metadata watermark after successful data copy and audit logging",
+												"type": "SqlServerStoredProcedure",
+												"dependsOn": [
+													{
+														"activity": "CP_AuditSuccess",
+														"dependencyConditions": [
+															"Succeeded"
+														]
+													}
+												],
+												"policy": {
+													"timeout": "0.12:00:00",
+													"retry": 0,
+													"retryIntervalInSeconds": 30,
+													"secureOutput": false,
+													"secureInput": false
+												},
+												"userProperties": [],
+												"typeProperties": {
+													"storedProcedureName": "[[dbo].[usp_UpdateWatermark]",
+													"storedProcedureParameters": {
+														"NewWatermark": {
+															"value": {
+																"value": "@string(activity('LKP_GetNewWatermark').output.firstRow.NewWatermark)",
+																"type": "Expression"
+															},
+															"type": "String"
+														},
+														"OldWatermark": {
+															"value": {
+																"value": "@string(item().LastWatermark)",
+																"type": "Expression"
+															},
+															"type": "String"
+														},
+														"TableID": {
+															"value": {
+																"value": "@item().TableID\n",
+																"type": "Expression"
+															},
+															"type": "Int32"
+														}
+													}
+												},
+												"linkedServiceName": {
+													"referenceName": "LS_AzureSQL",
+													"type": "LinkedServiceReference"
+												}
+											}
+										]
+									}
+								}
+							]
+						}
+					}
+				],
+				"concurrency": 1,
+				"policy": {
+					"elapsedTimeMetric": {}
+				},
+				"annotations": [],
+				"lastPublishTime": "2026-12-04T05:21:41Z"
+			},
+			"dependsOn": [
+				"[concat(variables('factoryId'), '/datasets/DS_AzureSQL_Metadata')]",
+				"[concat(variables('factoryId'), '/datasets/DS_AzureSQL_Source')]",
+				"[concat(variables('factoryId'), '/datasets/DS_AzureTable_Audit')]",
+				"[concat(variables('factoryId'), '/datasets/DS_ADLS_Parquet_Sink')]",
+				"[concat(variables('factoryId'), '/linkedServices/LS_AzureSQL')]"
+			]
+		},
+		{
+			"name": "[concat(parameters('factoryName'), '/DS_ADLS_Parquet_Sink')]",
+			"type": "Microsoft.DataFactory/factories/datasets",
+			"apiVersion": "2018-06-01",
+			"properties": {
+				"linkedServiceName": {
+					"referenceName": "LS_ADLS_Gen2",
+					"type": "LinkedServiceReference"
+				},
+				"parameters": {
+					"pContainer": {
+						"type": "string",
+						"defaultValue": "bronze"
+					},
+					"pFolderName": {
+						"type": "string",
+						"defaultValue": "Customer"
+					},
+					"pFileName": {
+						"type": "string",
+						"defaultValue": "Customer_Initial.parquet"
+					}
+				},
+				"annotations": [],
+				"type": "Parquet",
+				"typeProperties": {
+					"location": {
+						"type": "AzureBlobFSLocation",
+						"fileName": {
+							"value": "@dataset().pFileName",
+							"type": "Expression"
+						},
+						"folderPath": {
+							"value": "@dataset().pFolderName",
+							"type": "Expression"
+						},
+						"fileSystem": {
+							"value": "@dataset().pContainer",
+							"type": "Expression"
+						}
+					},
+					"compressionCodec": "snappy"
+				},
+				"schema": []
+			},
+			"dependsOn": [
+				"[concat(variables('factoryId'), '/linkedServices/LS_ADLS_Gen2')]"
+			]
+		},
+		{
+			"name": "[concat(parameters('factoryName'), '/DS_AzureSQL_Metadata')]",
+			"type": "Microsoft.DataFactory/factories/datasets",
+			"apiVersion": "2018-06-01",
+			"properties": {
+				"linkedServiceName": {
+					"referenceName": "LS_AzureSQL",
+					"type": "LinkedServiceReference"
+				},
+				"annotations": [],
+				"type": "AzureSqlTable",
+				"schema": [
+					{
+						"name": "TableID",
+						"type": "int",
+						"precision": 10
+					},
+					{
+						"name": "SourceSchema",
+						"type": "varchar"
+					},
+					{
+						"name": "SourceTable",
+						"type": "varchar"
+					},
+					{
+						"name": "WatermarkColumn",
+						"type": "varchar"
+					},
+					{
+						"name": "PrimaryKeyColumn",
+						"type": "varchar"
+					},
+					{
+						"name": "TargetFolder",
+						"type": "varchar"
+					},
+					{
+						"name": "LoadType",
+						"type": "varchar"
+					},
+					{
+						"name": "LastWatermark",
+						"type": "datetime2",
+						"scale": 7
+					},
+					{
+						"name": "IsActive",
+						"type": "bit"
+					}
+				],
+				"typeProperties": {
+					"schema": "dbo",
+					"table": "ETL_Metadata"
+				}
+			},
+			"dependsOn": [
+				"[concat(variables('factoryId'), '/linkedServices/LS_AzureSQL')]"
+			]
+		},
+		{
+			"name": "[concat(parameters('factoryName'), '/DS_AzureSQL_Source')]",
+			"type": "Microsoft.DataFactory/factories/datasets",
+			"apiVersion": "2018-06-01",
+			"properties": {
+				"linkedServiceName": {
+					"referenceName": "LS_AzureSQL",
+					"type": "LinkedServiceReference"
+				},
+				"parameters": {
+					"pSchemaName": {
+						"type": "string",
+						"defaultValue": "dbo"
+					},
+					"pTableName": {
+						"type": "string",
+						"defaultValue": "Customer"
+					}
+				},
+				"annotations": [],
+				"type": "AzureSqlTable",
+				"schema": [],
+				"typeProperties": {
+					"schema": {
+						"value": "@dataset().pSchemaName",
+						"type": "Expression"
+					},
+					"table": {
+						"value": "@dataset().pTableName",
+						"type": "Expression"
+					}
+				}
+			},
+			"dependsOn": [
+				"[concat(variables('factoryId'), '/linkedServices/LS_AzureSQL')]"
+			]
+		},
+		{
+			"name": "[concat(parameters('factoryName'), '/DS_AzureTable_Audit')]",
+			"type": "Microsoft.DataFactory/factories/datasets",
+			"apiVersion": "2018-06-01",
+			"properties": {
+				"linkedServiceName": {
+					"referenceName": "LS_AzureTable",
+					"type": "LinkedServiceReference"
+				},
+				"annotations": [],
+				"type": "AzureTable",
+				"schema": [],
+				"typeProperties": {
+					"tableName": "ETLAudit"
+				}
+			},
+			"dependsOn": [
+				"[concat(variables('factoryId'), '/linkedServices/LS_AzureTable')]"
+			]
+		},
+		{
+			"name": "[concat(parameters('factoryName'), '/LS_ADLS_Gen2')]",
+			"type": "Microsoft.DataFactory/factories/linkedServices",
+			"apiVersion": "2018-06-01",
+			"properties": {
+				"description": "Connection to ADLS Gen2 Bronze Layer",
+				"annotations": [],
+				"type": "AzureBlobFS",
+				"typeProperties": {
+					"url": "[parameters('LS_ADLS_Gen2_properties_typeProperties_url')]"
+				}
+			},
+			"dependsOn": []
+		},
+		{
+			"name": "[concat(parameters('factoryName'), '/LS_AzureSQL')]",
+			"type": "Microsoft.DataFactory/factories/linkedServices",
+			"apiVersion": "2018-06-01",
+			"properties": {
+				"description": "Insurance source database",
+				"annotations": [],
+				"type": "AzureSqlDatabase",
+				"typeProperties": {
+					"server": "[parameters('LS_AzureSQL_properties_typeProperties_server')]",
+					"database": "[parameters('LS_AzureSQL_properties_typeProperties_database')]",
+					"encrypt": "mandatory",
+					"trustServerCertificate": false,
+					"authenticationType": "SystemAssignedManagedIdentity"
+				}
+			},
+			"dependsOn": []
+		},
+		{
+			"name": "[concat(parameters('factoryName'), '/LS_AzureTable')]",
+			"type": "Microsoft.DataFactory/factories/linkedServices",
+			"apiVersion": "2018-06-01",
+			"properties": {
+				"description": "Azure Table Storage for ETL audit logging",
+				"annotations": [],
+				"type": "AzureTableStorage",
+				"typeProperties": {
+					"serviceEndpoint": "[parameters('LS_AzureTable_properties_typeProperties_serviceEndpoint')]"
+				}
+			},
+			"dependsOn": []
+		}
+	]
+}

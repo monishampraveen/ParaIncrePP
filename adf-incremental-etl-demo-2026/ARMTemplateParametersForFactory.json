@@ -1,0 +1,21 @@
+{
+	"$schema": "https://schema.management.azure.com/schemas/2015-01-01/deploymentParameters.json#",
+	"contentVersion": "1.0.0.0",
+	"parameters": {
+		"factoryName": {
+			"value": "adf-incremental-etl-demo-2026"
+		},
+		"LS_ADLS_Gen2_properties_typeProperties_url": {
+			"value": "https://stcamicoadls2026.dfs.core.windows.net/"
+		},
+		"LS_AzureSQL_properties_typeProperties_server": {
+			"value": "sql-etl-demo-2026.database.windows.net"
+		},
+		"LS_AzureSQL_properties_typeProperties_database": {
+			"value": "sqldb_etl_source"
+		},
+		"LS_AzureTable_properties_typeProperties_serviceEndpoint": {
+			"value": "https://stetldemo2026.table.core.windows.net/"
+		}
+	}
+}
