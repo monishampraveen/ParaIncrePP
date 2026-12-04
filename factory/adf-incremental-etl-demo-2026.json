@@ -1,0 +1,16 @@
+{
+	"name": "adf-incremental-etl-demo-2026",
+	"properties": {
+		"trustModeClaimForMi": {
+			"value": "Disabled",
+			"editable": true,
+			"isExplicitlySet": false
+		}
+	},
+	"location": "indonesiacentral",
+	"identity": {
+		"type": "SystemAssigned",
+		"principalId": "64559ffe-0e1c-4415-913c-2d8b45367e0a",
+		"tenantId": "2ce1703c-6eb2-4474-ae73-6f210c3f64b9"
+	}
+}

@@ -1,0 +1,16 @@
+{
+	"name": "DS_AzureTable_Audit",
+	"properties": {
+		"linkedServiceName": {
+			"referenceName": "LS_AzureTable",
+			"type": "LinkedServiceReference"
+		},
+		"annotations": [],
+		"type": "AzureTable",
+		"schema": [],
+		"typeProperties": {
+			"tableName": "ETLAudit"
+		}
+	},
+	"type": "Microsoft.DataFactory/factories/datasets"
+}

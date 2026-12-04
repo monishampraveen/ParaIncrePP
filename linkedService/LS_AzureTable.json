@@ -1,0 +1,12 @@
+{
+	"name": "LS_AzureTable",
+	"type": "Microsoft.DataFactory/factories/linkedservices",
+	"properties": {
+		"description": "Azure Table Storage for ETL audit logging",
+		"annotations": [],
+		"type": "AzureTableStorage",
+		"typeProperties": {
+			"serviceEndpoint": "https://stetldemo2026.table.core.windows.net/"
+		}
+	}
+}
